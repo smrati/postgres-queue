@@ -430,7 +430,7 @@ uv run mypy src/postgres_queue
 
 ## 7. Configuration reference
 
-All service settings use the `PQ_` prefix. See the table in [README.md](README.md#configuration) for the complete list. The most important deployment settings are:
+All service settings use the `PQ_` prefix. See the table in [README.md](../README.md#configuration) for the complete list. The most important deployment settings are:
 
 - `PQ_DATABASE_URL`: set automatically by `compose.yaml`; do not set it manually when using Compose.
 - `PQ_PUBLIC_URL`: address used by clients.

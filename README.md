@@ -2,7 +2,7 @@
 
 A generic, durable, pull-based message queue backed by PostgreSQL, with an SQS-compatible AWS JSON API. Producers and consumers use existing AWS SDKs or the AWS CLI by pointing the SQS endpoint at this service.
 
-The service knows about queues, messages, and receipt handles. It has no built-in event types, consumers, handlers, or domain concepts. See [ARCHITECTURE.md](ARCHITECTURE.md) for the frozen architecture and guarantees.
+The service knows about queues, messages, and receipt handles. It has no built-in event types, consumers, handlers, or domain concepts. See [ARCHITECTURE.md](doc/ARCHITECTURE.md) for the frozen architecture and guarantees.
 
 ## What it provides
 
@@ -23,7 +23,7 @@ Not supported in v1: FIFO/fair queues, topics/fan-out, message replay, redrive-b
 - PostgreSQL 16+ (provided by the Compose files).
 - Docker Compose for local PostgreSQL or the full container deployment.
 
-For complete laptop and server instructions, see [INSTALLATION.md](INSTALLATION.md).
+For complete laptop and server instructions, see [INSTALLATION.md](doc/INSTALLATION.md).
 
 ## Local quick start
 
@@ -162,7 +162,7 @@ The queue image runs as a non-root user and contains the Python service, its loc
 
 `PQ_PUBLIC_URL` must match the endpoint clients use in `endpoint_url`, because returned queue URLs are built from it.
 
-For server deployment, environment details, upgrades, backups, air-gapped image transfer, and troubleshooting, follow [INSTALLATION.md](INSTALLATION.md).
+For server deployment, environment details, upgrades, backups, air-gapped image transfer, and troubleshooting, follow [INSTALLATION.md](doc/INSTALLATION.md).
 
 ## Operations
 
