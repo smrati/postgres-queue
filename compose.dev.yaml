@@ -1,0 +1,21 @@
+name: postgres-queue-dev
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: postgres_queue
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres_queue"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+    volumes:
+      - postgres_queue_data:/var/lib/postgresql/data
+
+volumes:
+  postgres_queue_data:
