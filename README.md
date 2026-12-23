@@ -177,6 +177,8 @@ The queue image runs as a non-root user and contains the Python service, its loc
 
 `PQ_PUBLIC_URL` must match the endpoint clients use in `endpoint_url`, because returned queue URLs are built from it.
 
+To stop the Compose stack without losing queue data, see [Stop, restart, and remove](doc/INSTALLATION.md#b6-stop-restart-and-remove).
+
 For server deployment, environment details, upgrades, backups, air-gapped image transfer, and troubleshooting, follow [INSTALLATION.md](doc/INSTALLATION.md).
 
 ## Health dashboard

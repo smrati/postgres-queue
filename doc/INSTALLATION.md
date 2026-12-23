@@ -295,13 +295,53 @@ The `uv run --with boto3` command downloads boto3 when it is not already availab
 
 ### B6. Stop, restart, and remove
 
-Stop and remove containers while keeping database data:
+> **Important:** the PostgreSQL data volume survives container removal. `docker compose stop` and `docker compose down` do **not** delete queued messages. Only `docker compose down -v` (or deleting the volume yourself) removes the data.
+
+#### Short pause: stop containers and keep them
+
+```bash
+docker compose stop
+```
+
+Later, resume the same containers:
+
+```bash
+docker compose start
+```
+
+Stopped containers, the network, and the data volume are kept. `start` does not apply `.env` changes; run `docker compose up -d` to recreate containers with new settings.
+
+#### Longer pause: remove containers, keep data
+
+Recommended when stopping the stack for days or freeing resources. This removes the containers and network but keeps the PostgreSQL data volume (`postgres-queue_postgres_data`):
 
 ```bash
 docker compose down
 ```
 
-The PostgreSQL data remains in the `postgres_data` Docker volume. Start again with `docker compose up -d`. Migrations are safe to rerun.
+Later, start again with:
+
+```bash
+docker compose up -d
+```
+
+- The new containers reuse the existing data volume and database.
+- The one-shot `migrate` container runs again (migrations are safe to rerun) and `queue` starts after it.
+- No `--build` is needed unless the code or image changed.
+- Your existing queues and messages are still present.
+
+Containers use `restart: unless-stopped`. Run `stop` or `down` explicitly before leaving; otherwise a Docker or machine restart may bring the stack back automatically.
+
+#### Verify after restart
+
+```bash
+docker compose ps
+curl -fsS http://127.0.0.1:8000/readyz
+```
+
+If the dashboard is enabled, existing queues and their message counts are visible again at `/admin`.
+
+#### Remove all data
 
 Remove containers **and delete all queues, messages, and the database volume**:
 
@@ -309,7 +349,7 @@ Remove containers **and delete all queues, messages, and the database volume**:
 docker compose down -v
 ```
 
-Use `down -v` only when you intend to destroy all queue data.
+Never use `down -v` for a pause, and do not run `docker volume prune` or delete `postgres-queue_postgres_data` unless you intend to destroy all queue data.
 
 ## 5. Production notes
 
