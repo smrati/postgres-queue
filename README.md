@@ -80,6 +80,18 @@ The same works with the AWS CLI:
 aws --endpoint-url http://127.0.0.1:8000 --region local sqs list-queues
 ```
 
+## Examples
+
+Runnable boto3 examples live in [`examples/`](examples/README.md). They demonstrate sending
+and receiving messages, a long-polling worker, batch operations, dead-letter queues, and
+queue administration against a deployed service. Configure the endpoint and credentials
+from your deployment, then run:
+
+```bash
+uv sync
+uv run python examples/01_send_receive.py
+```
+
 ## Configuration
 
 All settings are environment variables with the `PQ_` prefix. A local `.env` file is also read when present.
