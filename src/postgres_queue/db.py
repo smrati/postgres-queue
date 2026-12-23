@@ -16,13 +16,19 @@ SCHEMA_REVISION = "0001_initial"
 class Database:
     """Owns the psycopg connection pool."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        min_size: int | None = None,
+        max_size: int | None = None,
+    ) -> None:
         self._settings = settings
         self.pool: AsyncConnectionPool[psycopg.AsyncConnection[dict[str, object]]] = (
             AsyncConnectionPool(
                 conninfo=settings.database_url,
-                min_size=settings.db_pool_min_size,
-                max_size=settings.db_pool_max_size,
+                min_size=settings.db_pool_min_size if min_size is None else min_size,
+                max_size=settings.db_pool_max_size if max_size is None else max_size,
                 open=False,
                 kwargs={"row_factory": dict_row},
             )

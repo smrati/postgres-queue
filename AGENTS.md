@@ -69,8 +69,9 @@ Add dependencies with `uv add` or `uv add --dev`; do not edit `uv.lock` manually
 ## Code organisation
 
 - `src/postgres_queue/protocol/`: SigV4 verification, strict request schemas, action dispatch, response shapes, and error mapping.
-- `src/postgres_queue/service/`: queue and message transactions and SQL.
-- `src/postgres_queue/app.py`: HTTP boundary, health endpoints, and lifespan.
+- `src/postgres_queue/service/`: queue and message transactions and SQL, plus the read-only overview query in `overview.py`.
+- `src/postgres_queue/admin.py`, `src/postgres_queue/admin_ui.py`: optional read-only health dashboard routes, Basic auth, and self-contained HTML UI.
+- `src/postgres_queue/app.py`: HTTP boundary, health endpoints, dashboard route wiring, and lifespan.
 - `src/postgres_queue/notify.py`: PostgreSQL listener and in-process waiter hub.
 - `src/postgres_queue/maintenance.py`: bounded background cleanup.
 - `src/postgres_queue/db.py`: connection pool and schema revision check.
@@ -111,6 +112,7 @@ Keep protocol validation out of the service layer. Keep raw SQL out of the proto
 
 - Never commit `.env` or real credentials. `.env.example` contains placeholders only.
 - Do not log message bodies, message attributes, credentials, or receipt handles.
+- Keep the health dashboard disabled by default, require `PQ_ADMIN_TOKEN` when enabled, never log the token, and keep it metadata-only (no message content or receipt handles).
 - Keep the development database bound to loopback. Do not expose PostgreSQL by default in the deployment Compose file.
 - Preserve constant-time signature comparison and SigV4 clock-skew checks.
 - Do not add permissive authentication shortcuts for local testing that could reach a deployed environment.

@@ -85,6 +85,11 @@ def settings(test_database_url: str) -> Settings:
 
 
 @pytest.fixture
+def admin_token() -> str:
+    return "test-dashboard-token"
+
+
+@pytest.fixture
 async def database(settings: Settings) -> Iterator[Database]:
     database = Database(settings)
     await database.open()
@@ -114,6 +119,8 @@ def running_service(
     test_database_url: str,
     *,
     public_url: str | None = None,
+    admin_enabled: bool = False,
+    admin_token: str = "",
 ) -> Iterator[LiveService]:
     port = _free_port()
     endpoint_url = f"http://127.0.0.1:{port}"
@@ -128,6 +135,8 @@ def running_service(
         poll_interval_seconds=0.05,
         maintenance_interval_seconds=0.1,
         maintenance_batch_size=50,
+        admin_enabled=admin_enabled,
+        admin_token=admin_token,
     )
     config = uvicorn.Config(
         create_app(live_settings),

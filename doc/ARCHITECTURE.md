@@ -214,6 +214,12 @@ The process keeps no authoritative queue state in memory. It may be restarted fr
 
 The service is suitable for an air-gapped environment. It requires only its own process, PostgreSQL, and a local network path between clients and the service. It makes no outbound cloud calls. Deployment backups, WAL settings, restore testing, TLS, and credential distribution are operational responsibilities rather than queue features.
 
+### 8.1 Optional read-only health dashboard
+
+The service may expose an optional, disabled-by-default, read-only operational surface at `GET /admin` and `GET /admin/api/overview` for macro queue health. It reports queue names, configuration needed for context, derived available/in-flight/delayed message counts, oldest available message age, and dead-letter relationships. It never returns message bodies, message attributes, receipt handles, or individual messages.
+
+This surface is separate from the SQS wire contract and does not add, remove, or change any SQS operation, attribute, error, or delivery guarantee. It performs only reads within a read-only database transaction on a separate bounded connection pool with statement and lock timeouts. It does not hold row locks, publish notifications, claim messages, or modify queue state. Dashboard access requires an explicitly configured admin token over HTTP Basic authentication and the dashboard is absent from routing when not enabled. History, throughput charts, message browsing, and operator mutations are outside this surface.
+
 ## 9. Deferred features
 
 These are outside v1 and do not constrain its internal design beyond leaving room for later extension:

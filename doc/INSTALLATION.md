@@ -78,6 +78,8 @@ Edit `.env` and set real values. The important settings are:
 | `PQ_BIND_IP` | No, default `127.0.0.1` | Host interface where Compose publishes the queue port. Use `127.0.0.1` with a local reverse proxy, or `0.0.0.0` for direct network access behind a firewall. |
 | `PQ_HTTP_PORT` | No, default `8000` | Host port published by Compose. |
 | `PQ_IMAGE` | No, default `postgres-queue:0.1.0` | Queue image name and tag used by the Compose stack. |
+| `PQ_ADMIN_ENABLED` | No, default `false` | Enable the optional read-only queue health dashboard at `/admin`. |
+| `PQ_ADMIN_TOKEN` | Required if dashboard enabled | HTTP Basic password for dashboard user `admin`. |
 
 Generate a secret for each access key instead of using the example value:
 
@@ -100,7 +102,13 @@ PQ_PUBLIC_URL=http://127.0.0.1:8000
 PQ_REGION=local
 PQ_ACCOUNT_ID=000000000000
 PQ_CREDENTIALS='[{"access_key_id":"local","secret_access_key":"a-long-random-client-secret"}]'
+
+# Optional read-only queue health dashboard; leave disabled unless needed.
+PQ_ADMIN_ENABLED=false
+PQ_ADMIN_TOKEN=
 ```
+
+To enable the read-only queue health dashboard, set `PQ_ADMIN_ENABLED=true` and a long random `PQ_ADMIN_TOKEN`. Then open `http://127.0.0.1:8000/admin` (or the public base URL followed by `/admin`) and sign in with HTTP Basic user `admin` and that token. The same snapshot is available as JSON at `GET /admin/api/overview`.
 
 Keep access keys and secrets stable for clients that already use them. Keep `PQ_REGION` and `PQ_ACCOUNT_ID` stable after queues exist: ARNs and queue URLs contain them.
 
@@ -154,7 +162,7 @@ curl -fsS http://127.0.0.1:8000/healthz
 curl -fsS http://127.0.0.1:8000/readyz
 ```
 
-Both requests return HTTP 200 when the service and database schema are ready.
+Both requests return HTTP 200 when the service and database schema are ready. If the health dashboard is enabled, `GET /admin` (HTTP Basic user `admin`, password `PQ_ADMIN_TOKEN`) shows the queue overview.
 
 ### A6. Stop or reset
 
@@ -241,6 +249,14 @@ curl -fsS http://127.0.0.1:8000/readyz
 If you changed `PQ_HTTP_PORT`, use that port on the host. If `PQ_BIND_IP=0.0.0.0`, the same checks work locally on `127.0.0.1`.
 
 `/readyz` returns HTTP 503 if PostgreSQL is unavailable or if the database is not at the schema revision expected by the running service.
+
+If the optional health dashboard is enabled (`PQ_ADMIN_ENABLED=true`), verify it with the configured token:
+
+```bash
+curl -fsS -u admin:"$PQ_ADMIN_TOKEN" http://127.0.0.1:8000/admin/api/overview
+```
+
+The dashboard serves the same information as a browser page at `/admin`.
 
 ### B5. Verify an SQS operation
 
@@ -344,6 +360,7 @@ The service itself serves plain HTTP; it does not terminate TLS. Do not send Sig
 
 - Every configured credential can use every queue. There are no per-queue ACLs or IAM policies in v1.
 - Use strong random secrets and keep `.env` readable only by administrators (`chmod 600 .env`).
+- The optional health dashboard is disabled by default. When enabled, set a long random `PQ_ADMIN_TOKEN` and protect `/admin` with TLS through the reverse proxy because HTTP Basic sends the token with every request. The dashboard is read-only and never exposes message bodies, attributes, or receipt handles, but it does reveal queue names, counts, and dead-letter relationships.
 - Clients must use the same access key, secret, region, and service name (`sqs`).
 - The client and server clocks must agree within the configured skew (300 seconds by default). Run a time synchronization service such as chrony or systemd-timesyncd.
 - Revoke a credential by removing it from `PQ_CREDENTIALS` in `.env`, then recreate the queue container:
@@ -437,6 +454,7 @@ All service settings use the `PQ_` prefix. See the table in [README.md](../READM
 - `PQ_CREDENTIALS`: local SigV4 access keys and secrets.
 - `PQ_REGION` and `PQ_ACCOUNT_ID`: synthetic identity used in signatures, URLs, and ARNs.
 - `PQ_BIND_IP` and `PQ_HTTP_PORT`: host-side Compose exposure.
+- `PQ_ADMIN_ENABLED` and `PQ_ADMIN_TOKEN`: optional read-only queue health dashboard at `/admin` (disabled unless explicitly enabled; token required when enabled).
 
 ## 8. Air-gapped installation
 

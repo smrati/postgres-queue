@@ -41,6 +41,9 @@ class Settings(BaseSettings):
     auth_clock_skew_seconds: int = Field(default=300, ge=0)
     max_request_bytes: int = Field(default=2 * 1024 * 1024, ge=1024)
 
+    admin_enabled: bool = False
+    admin_token: str = ""
+
     @field_validator("public_url")
     @classmethod
     def _normalise_public_url(cls, value: str) -> str:
@@ -70,6 +73,8 @@ class Settings(BaseSettings):
         access_keys = [credential.access_key_id for credential in self.credentials]
         if len(access_keys) != len(set(access_keys)):
             raise ValueError("credential access_key_id values must be unique")
+        if self.admin_enabled and not self.admin_token.strip():
+            raise ValueError("admin_token must be set when admin_enabled is true")
         return self
 
     @property

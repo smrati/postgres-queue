@@ -13,6 +13,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from postgres_queue.admin import admin_routes
 from postgres_queue.config import Settings, get_settings
 from postgres_queue.db import Database
 from postgres_queue.errors import InternalError, InvalidAction, SqsError
@@ -52,11 +53,16 @@ def create_app(
     enable_background: bool = True,
 ) -> Starlette:
     app_settings = settings or get_settings()
+    admin_database = (
+        Database(app_settings, min_size=0, max_size=2) if app_settings.admin_enabled else None
+    )
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         database = Database(app_settings)
         await database.open()
+        if admin_database is not None:
+            await admin_database.open()
         hub = SignalHub()
         service = QueueService(database, app_settings, hub)
         notifier = Notifier(app_settings.database_url, hub)
@@ -73,6 +79,8 @@ def create_app(
             if enable_background:
                 await maintenance.stop()
                 await notifier.stop()
+            if admin_database is not None:
+                await admin_database.close()
             await database.close()
 
     async def healthz(_: Request) -> Response:
@@ -161,11 +169,12 @@ def create_app(
                 (time.monotonic() - started) * 1000,
             )
 
-    return Starlette(
-        routes=[
-            Route("/", sqs_endpoint, methods=["POST"]),
-            Route("/healthz", healthz, methods=["GET"]),
-            Route("/readyz", readyz, methods=["GET"]),
-        ],
-        lifespan=lifespan,
-    )
+    routes: list[Route] = [
+        Route("/", sqs_endpoint, methods=["POST"]),
+        Route("/healthz", healthz, methods=["GET"]),
+        Route("/readyz", readyz, methods=["GET"]),
+    ]
+    if admin_database is not None:
+        routes.extend(admin_routes(admin_database, app_settings))
+
+    return Starlette(routes=routes, lifespan=lifespan)

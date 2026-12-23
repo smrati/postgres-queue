@@ -13,6 +13,7 @@ The service knows about queues, messages, and receipt handles. It has no built-i
 - Delivery delays, message retention, and long polling.
 - Dead-letter queues through a standard `RedrivePolicy`.
 - SQS AWS JSON 1.0 wire protocol with SigV4 authentication, tested with boto3.
+- Optional read-only queue health dashboard with per-queue available, in-flight, and delayed counts and dead-letter relationships.
 - PostgreSQL as the only durable state; no broker, cache, or cloud dependency.
 
 Not supported in v1: FIFO/fair queues, topics/fan-out, message replay, redrive-back tasks, IAM policies, KMS/SSE attributes, queue tags, Lambda triggers, and the legacy Query/XML protocol. Requests that depend on these semantics are rejected rather than silently accepted.
@@ -112,6 +113,8 @@ All settings are environment variables with the `PQ_` prefix. A local `.env` fil
 | `PQ_MAINTENANCE_BATCH_SIZE` | `500` | Maximum rows removed per cleanup batch. |
 | `PQ_AUTH_CLOCK_SKEW_SECONDS` | `300` | Accepted SigV4 request timestamp skew. |
 | `PQ_MAX_REQUEST_BYTES` | `2097152` | HTTP request body limit. |
+| `PQ_ADMIN_ENABLED` | `false` | Enable the optional read-only queue health dashboard at `/admin`. |
+| `PQ_ADMIN_TOKEN` | empty | HTTP Basic password for the dashboard user `admin`. Required when `PQ_ADMIN_ENABLED` is true. |
 
 SigV4 requests are verified against the configured local credentials. Every valid credential can use every queue; IAM policy evaluation and per-queue permissions are not part of v1.
 
@@ -176,9 +179,22 @@ The queue image runs as a non-root user and contains the Python service, its loc
 
 For server deployment, environment details, upgrades, backups, air-gapped image transfer, and troubleshooting, follow [INSTALLATION.md](doc/INSTALLATION.md).
 
+## Health dashboard
+
+An optional read-only queue health dashboard is available at `GET /admin`. It shows each active queue with its available, in-flight, and delayed message counts, oldest available message age, visibility timeout, and dead-letter relationships. It does not show message bodies, attributes, receipt handles, or individual messages, and it never modifies queue state.
+
+The dashboard is disabled by default. Enable it with `PQ_ADMIN_ENABLED=true` and a required `PQ_ADMIN_TOKEN`, then sign in with HTTP Basic auth as user `admin` and that token as the password. The JSON snapshot behind it is also available at `GET /admin/api/overview`:
+
+```bash
+curl -fsS -u admin:CHANGE_ME http://127.0.0.1:8000/admin/api/overview
+```
+
+Dashboard queries use a separate small read-only connection pool with statement and lock timeouts, so they cannot consume the SQS connection pool or modify queue state.
+
 ## Operations
 
 - Liveness: `GET /healthz`
 - Database and schema-revision readiness: `GET /readyz`
+- Optional read-only queue health dashboard: `GET /admin` (disabled by default)
 - Request logs include action, status, and duration. Message bodies, attributes, credentials, and receipt handles are not logged.
 - All queue operations are sent to `POST /` using the AWS JSON 1.0 target header and SigV4 authentication.
