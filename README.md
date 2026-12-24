@@ -181,6 +181,16 @@ To stop the Compose stack without losing queue data, see [Stop, restart, and rem
 
 For server deployment, environment details, upgrades, backups, air-gapped image transfer, and troubleshooting, follow [INSTALLATION.md](doc/INSTALLATION.md).
 
+## Performance and load testing
+
+Batch operations (`SendMessageBatch`, `DeleteMessageBatch`, `ChangeMessageVisibilityBatch`) execute in a single database transaction per batch while preserving SQS semantics and partial-failure responses. To measure throughput and latency on your own hardware, run the included boto3 load test:
+
+```bash
+uv run python loadtest/loadtest.py --produce-rate 1000 --consume-rate 1000 --duration 60
+```
+
+See [doc/PERFORMANCE.md](doc/PERFORMANCE.md) for methodology, metrics, and the batch optimization details, and [loadtest/README.md](loadtest/README.md) for all options. Results vary by environment and are intentionally not committed to the repository.
+
 ## Health dashboard
 
 An optional read-only queue health dashboard is available at `GET /admin`. It shows each active queue with its available, in-flight, and delayed message counts, oldest available message age, visibility timeout, and dead-letter relationships. It does not show message bodies, attributes, receipt handles, or individual messages, and it never modifies queue state.
