@@ -85,6 +85,56 @@ async def test_delayed_messages_are_not_visible_until_delay_passes(service: Queu
     assert received[0].body == "later"
 
 
+async def test_batch_service_send_delete_and_visibility_semantics(service: QueueService) -> None:
+    await service.create_queue(
+        "batch", QueueConfigPatch(maximum_message_size=1024, receive_wait_time_seconds=0)
+    )
+    outcomes = await service.send_message_batch(
+        "batch",
+        [
+            _message("first", attributes={"k": {"DataType": "String", "StringValue": "v"}}),
+            _message("x" * 2000),
+            _message("second"),
+        ],
+    )
+    assert outcomes[0].sent is not None
+    assert outcomes[1].sent is None
+    assert outcomes[1].error is not None and outcomes[1].error.code == "InvalidParameterValue"
+    assert outcomes[2].sent is not None
+
+    received = await service.receive_messages("batch", max_messages=10)
+    assert {message.body for message in received} == {"first", "second"}
+    first = next(message for message in received if message.body == "first")
+    assert first.attributes == {"k": {"DataType": "String", "StringValue": "v"}}
+    second = next(message for message in received if message.body == "second")
+    first_handle = first.receipt_handle or ""
+    second_handle = second.receipt_handle or ""
+
+    delete_outcomes = await service.delete_message_batch(
+        "batch", [first_handle, first_handle, "bogus", second_handle]
+    )
+    assert delete_outcomes[0] is None
+    assert delete_outcomes[1] is not None
+    assert delete_outcomes[1].code == "ReceiptHandleIsInvalid"
+    assert delete_outcomes[2] is not None
+    assert delete_outcomes[2].code == "ReceiptHandleIsInvalid"
+    assert delete_outcomes[3] is None
+    assert await service.receive_messages("batch") == []
+
+    await service.send_message("batch", _message("visibility"))
+    claimed = (await service.receive_messages("batch"))[0]
+    handle = claimed.receipt_handle or ""
+    visibility_outcomes = await service.change_message_visibility_batch(
+        "batch", [(handle, 0), ("bogus", 0)]
+    )
+    assert visibility_outcomes[0] is None
+    assert visibility_outcomes[1] is not None
+    assert visibility_outcomes[1].code == "ReceiptHandleIsInvalid"
+    redelivered = await service.receive_messages("batch")
+    assert len(redelivered) == 1
+    assert redelivered[0].body == "visibility"
+
+
 async def test_concurrent_receivers_do_not_claim_same_live_message(service: QueueService) -> None:
     await service.create_queue(
         "concurrent", QueueConfigPatch(visibility_timeout=30, receive_wait_time_seconds=0)

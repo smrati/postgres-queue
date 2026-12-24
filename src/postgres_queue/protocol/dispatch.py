@@ -362,12 +362,12 @@ async def _send_message_batch(
 ) -> dict[str, Any]:
     validate_batch_ids(request.Entries)
     queue_name = _queue_name(request.QueueUrl, settings)
-    await service.get_queue(queue_name)
-    successful: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
+    results: list[tuple[str, SqsError | None, dict[str, Any] | None]] = []
+    messages: list[MessageInput] = []
+    valid_positions: list[int] = []
     for entry in request.Entries:
         try:
-            message_queue, message = _message_input(
+            _, message = _message_input(
                 queue_url=request.QueueUrl,
                 body=entry.MessageBody,
                 delay_seconds=entry.DelaySeconds,
@@ -378,17 +378,31 @@ async def _send_message_batch(
                 message_deduplication_id=entry.MessageDeduplicationId,
                 message_group_id=entry.MessageGroupId,
             )
-            sent = await service.send_message(message_queue, message)
-            success: dict[str, Any] = {
-                "Id": entry.Id,
-                "MessageId": str(sent.id),
-                "MD5OfMessageBody": sent.md5_of_body,
-            }
-            if sent.md5_of_attributes is not None:
-                success["MD5OfMessageAttributes"] = sent.md5_of_attributes
-            successful.append(success)
         except SqsError as error:
-            failed.append(_failed_entry(entry.Id, error))
+            results.append((entry.Id, error, None))
+        else:
+            valid_positions.append(len(results))
+            results.append((entry.Id, None, None))
+            messages.append(message)
+
+    outcomes = await service.send_message_batch(queue_name, messages)
+    for position, outcome in zip(valid_positions, outcomes, strict=True):
+        entry_id = results[position][0]
+        if outcome.error is not None:
+            results[position] = (entry_id, outcome.error, None)
+            continue
+        assert outcome.sent is not None
+        success: dict[str, Any] = {
+            "Id": entry_id,
+            "MessageId": str(outcome.sent.id),
+            "MD5OfMessageBody": outcome.sent.md5_of_body,
+        }
+        if outcome.sent.md5_of_attributes is not None:
+            success["MD5OfMessageAttributes"] = outcome.sent.md5_of_attributes
+        results[position] = (entry_id, None, success)
+
+    successful = [payload for _, error, payload in results if error is None and payload is not None]
+    failed = [_failed_entry(entry_id, error) for entry_id, error, _ in results if error is not None]
     return {"Successful": successful, "Failed": failed}
 
 
@@ -500,17 +514,23 @@ async def _delete_message_batch(
 ) -> dict[str, Any]:
     validate_batch_ids(request.Entries)
     queue_name = _queue_name(request.QueueUrl, settings)
-    await service.get_queue(queue_name)
-    successful: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
+    results: list[tuple[str, SqsError | None]] = []
+    handles: list[str] = []
+    valid_positions: list[int] = []
     for entry in request.Entries:
-        try:
-            if not entry.ReceiptHandle:
-                raise InvalidParameterValue("ReceiptHandle must not be empty.")
-            await service.delete_message(queue_name, entry.ReceiptHandle)
-            successful.append({"Id": entry.Id})
-        except SqsError as error:
-            failed.append(_failed_entry(entry.Id, error))
+        if not entry.ReceiptHandle:
+            results.append((entry.Id, InvalidParameterValue("ReceiptHandle must not be empty.")))
+        else:
+            valid_positions.append(len(results))
+            results.append((entry.Id, None))
+            handles.append(entry.ReceiptHandle)
+
+    outcomes = await service.delete_message_batch(queue_name, handles)
+    for position, outcome in zip(valid_positions, outcomes, strict=True):
+        results[position] = (results[position][0], outcome)
+
+    successful = [{"Id": entry_id} for entry_id, error in results if error is None]
+    failed = [_failed_entry(entry_id, error) for entry_id, error in results if error is not None]
     return {"Successful": successful, "Failed": failed}
 
 
@@ -540,21 +560,27 @@ async def _change_message_visibility_batch(
 ) -> dict[str, Any]:
     validate_batch_ids(request.Entries)
     queue_name = _queue_name(request.QueueUrl, settings)
-    await service.get_queue(queue_name)
-    successful: list[dict[str, Any]] = []
-    failed: list[dict[str, Any]] = []
+    results: list[tuple[str, SqsError | None]] = []
+    entries: list[tuple[str, int]] = []
+    valid_positions: list[int] = []
     for entry in request.Entries:
-        try:
-            if not 0 <= entry.VisibilityTimeout <= 43_200:
-                raise InvalidParameterValue("VisibilityTimeout must be between 0 and 43200.")
-            if not entry.ReceiptHandle:
-                raise InvalidParameterValue("ReceiptHandle must not be empty.")
-            await service.change_message_visibility(
-                queue_name, entry.ReceiptHandle, entry.VisibilityTimeout
+        if not 0 <= entry.VisibilityTimeout <= 43_200:
+            results.append(
+                (entry.Id, InvalidParameterValue("VisibilityTimeout must be between 0 and 43200."))
             )
-            successful.append({"Id": entry.Id})
-        except SqsError as error:
-            failed.append(_failed_entry(entry.Id, error))
+        elif not entry.ReceiptHandle:
+            results.append((entry.Id, InvalidParameterValue("ReceiptHandle must not be empty.")))
+        else:
+            valid_positions.append(len(results))
+            results.append((entry.Id, None))
+            entries.append((entry.ReceiptHandle, entry.VisibilityTimeout))
+
+    outcomes = await service.change_message_visibility_batch(queue_name, entries)
+    for position, outcome in zip(valid_positions, outcomes, strict=True):
+        results[position] = (results[position][0], outcome)
+
+    successful = [{"Id": entry_id} for entry_id, error in results if error is None]
+    failed = [_failed_entry(entry_id, error) for entry_id, error in results if error is not None]
     return {"Successful": successful, "Failed": failed}
 
 
