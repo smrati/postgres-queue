@@ -77,6 +77,7 @@ Add dependencies with `uv add` or `uv add --dev`; do not edit `uv.lock` manually
 - `src/postgres_queue/db.py`: connection pool and schema revision check.
 - `migrations/versions/`: Alembic revisions.
 - `tests/unit/`, `tests/integration/`, `tests/compatibility/`: unit, real-PostgreSQL, and boto3/wire tests.
+- `loadtest/`: standalone boto3 load-test harness and instructions; generated results stay untracked.
 
 Keep protocol validation out of the service layer. Keep raw SQL out of the protocol layer. Internal service types must not depend on Pydantic.
 

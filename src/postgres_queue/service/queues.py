@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import secrets
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -21,6 +22,7 @@ from postgres_queue.errors import (
     QueueDoesNotExist,
     QueueNameExists,
     ReceiptHandleIsInvalid,
+    SqsError,
 )
 from postgres_queue.models import (
     DEFAULT_DELAY_SECONDS,
@@ -28,6 +30,7 @@ from postgres_queue.models import (
     DEFAULT_RETENTION_SECONDS,
     DEFAULT_VISIBILITY_TIMEOUT,
     DEFAULT_WAIT_TIME_SECONDS,
+    BatchSendOutcome,
     MessageInput,
     MessageRecord,
     QueueConfig,
@@ -800,11 +803,179 @@ class QueueService:
                         (NOTIFICATION_CHANNEL, str(queue_id)),
                     )
 
-    async def send_batch(
+    async def send_message_batch(
         self,
         queue_name: str,
         messages: Sequence[MessageInput],
-    ) -> list[SentMessage]:
-        # Batch sends intentionally run as independent sends: one invalid entry
-        # must not roll back valid entries, which matches SQS partial success.
-        return [await self.send_message(queue_name, message) for message in messages]
+    ) -> list[BatchSendOutcome]:
+        async with self._db.connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    f"SELECT {QUEUE_ROW_FIELDS} FROM queues "
+                    "WHERE name = %s AND state = 'active' FOR SHARE",
+                    (queue_name,),
+                )
+                row = await cursor.fetchone()
+                if row is None:
+                    raise QueueDoesNotExist()
+                queue = _queue_from_row(row)
+
+                outcomes: list[BatchSendOutcome] = []
+                message_ids: list[UUID] = []
+                bodies: list[str] = []
+                attributes: list[str] = []
+                delays: list[int] = []
+                senders: list[str] = []
+                notify = False
+                for message in messages:
+                    md5_attributes = md5_of_attributes(message.attributes)
+                    md5_body = md5_of_body(message.body)
+                    if _message_size(message.body, message.attributes) > (
+                        queue.config.maximum_message_size
+                    ):
+                        outcomes.append(
+                            BatchSendOutcome(
+                                error=InvalidParameterValue(
+                                    "The message exceeds the maximum message size for the queue."
+                                )
+                            )
+                        )
+                        continue
+                    delay = (
+                        message.delay_seconds
+                        if message.delay_seconds is not None
+                        else queue.config.delay_seconds
+                    )
+                    message_id = uuid4()
+                    message_ids.append(message_id)
+                    bodies.append(message.body)
+                    attributes.append(json.dumps(message.attributes))
+                    delays.append(delay)
+                    senders.append(message.sender_id)
+                    if delay == 0:
+                        notify = True
+                    outcomes.append(
+                        BatchSendOutcome(
+                            sent=SentMessage(
+                                id=message_id,
+                                md5_of_body=md5_body,
+                                md5_of_attributes=md5_attributes,
+                            )
+                        )
+                    )
+
+                if message_ids:
+                    await connection.execute(
+                        """
+                        INSERT INTO messages (
+                            id, queue_id, generation, body, attributes, sent_at,
+                            visible_at, expires_at, sender_id
+                        )
+                        SELECT v.id, %s, %s, v.body, v.attributes::jsonb, t.now,
+                               t.now + (v.delay_seconds * INTERVAL '1 second'),
+                               t.now + (%s * INTERVAL '1 second'),
+                               v.sender_id
+                        FROM unnest(
+                            %s::uuid[], %s::text[], %s::text[], %s::integer[], %s::text[]
+                        ) AS v(id, body, attributes, delay_seconds, sender_id)
+                        CROSS JOIN (SELECT clock_timestamp() AS now) t
+                        """,
+                        (
+                            queue.id,
+                            queue.generation,
+                            queue.config.message_retention_period,
+                            message_ids,
+                            bodies,
+                            attributes,
+                            delays,
+                            senders,
+                        ),
+                    )
+                if notify:
+                    await connection.execute(
+                        "SELECT pg_notify(%s, %s)",
+                        (NOTIFICATION_CHANNEL, str(queue.id)),
+                    )
+                return outcomes
+
+    async def delete_message_batch(
+        self,
+        queue_name: str,
+        receipt_handles: Sequence[str],
+    ) -> list[SqsError | None]:
+        async with self._db.connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    "SELECT id, generation FROM queues "
+                    "WHERE name = %s AND state = 'active' FOR SHARE",
+                    (queue_name,),
+                )
+                queue = await cursor.fetchone()
+                if queue is None:
+                    raise QueueDoesNotExist()
+                queue_id = cast(int, queue["id"])
+                generation = cast(int, queue["generation"])
+                outcomes: list[SqsError | None] = []
+                for receipt_handle in receipt_handles:
+                    cursor = await connection.execute(
+                        """
+                        DELETE FROM messages
+                        WHERE queue_id = %s AND generation = %s AND receipt_hash = %s
+                        RETURNING id
+                        """,
+                        (queue_id, generation, _receipt_hash(receipt_handle)),
+                    )
+                    deleted = await cursor.fetchone()
+                    if deleted is None:
+                        outcomes.append(ReceiptHandleIsInvalid())
+                    else:
+                        outcomes.append(None)
+                return outcomes
+
+    async def change_message_visibility_batch(
+        self,
+        queue_name: str,
+        entries: Sequence[tuple[str, int]],
+    ) -> list[SqsError | None]:
+        async with self._db.connection() as connection:
+            async with connection.transaction():
+                cursor = await connection.execute(
+                    "SELECT id, generation FROM queues "
+                    "WHERE name = %s AND state = 'active' FOR SHARE",
+                    (queue_name,),
+                )
+                queue = await cursor.fetchone()
+                if queue is None:
+                    raise QueueDoesNotExist()
+                queue_id = cast(int, queue["id"])
+                generation = cast(int, queue["generation"])
+                outcomes: list[SqsError | None] = []
+                notify = False
+                for receipt_handle, visibility_timeout in entries:
+                    cursor = await connection.execute(
+                        """
+                        UPDATE messages
+                        SET visible_at = clock_timestamp() + (%s * INTERVAL '1 second')
+                        WHERE queue_id = %s AND generation = %s AND receipt_hash = %s
+                        RETURNING visible_at <= clock_timestamp() AS became_visible
+                        """,
+                        (
+                            visibility_timeout,
+                            queue_id,
+                            generation,
+                            _receipt_hash(receipt_handle),
+                        ),
+                    )
+                    updated = await cursor.fetchone()
+                    if updated is None:
+                        outcomes.append(ReceiptHandleIsInvalid())
+                    else:
+                        outcomes.append(None)
+                        if updated["became_visible"]:
+                            notify = True
+                if notify:
+                    await connection.execute(
+                        "SELECT pg_notify(%s, %s)",
+                        (NOTIFICATION_CHANNEL, str(queue_id)),
+                    )
+                return outcomes

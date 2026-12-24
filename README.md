@@ -4,6 +4,8 @@ A generic, durable, pull-based message queue backed by PostgreSQL, with an SQS-c
 
 The service knows about queues, messages, and receipt handles. It has no built-in event types, consumers, handlers, or domain concepts. See [ARCHITECTURE.md](doc/ARCHITECTURE.md) for the frozen architecture and guarantees.
 
+For a guided deep dive into the design, PostgreSQL features, SQL, internals, and interview-style explanations, start with [doc/learning/README.md](doc/learning/README.md).
+
 ## What it provides
 
 - Standard SQS queues only: at-least-once delivery, no ordering guarantee, no send deduplication.
@@ -180,6 +182,16 @@ The queue image runs as a non-root user and contains the Python service, its loc
 To stop the Compose stack without losing queue data, see [Stop, restart, and remove](doc/INSTALLATION.md#b6-stop-restart-and-remove).
 
 For server deployment, environment details, upgrades, backups, air-gapped image transfer, and troubleshooting, follow [INSTALLATION.md](doc/INSTALLATION.md).
+
+## Performance and load testing
+
+Batch operations (`SendMessageBatch`, `DeleteMessageBatch`, `ChangeMessageVisibilityBatch`) execute in a single database transaction per batch while preserving SQS semantics and partial-failure responses. To measure throughput and latency on your own hardware, run the included boto3 load test:
+
+```bash
+uv run python loadtest/loadtest.py --produce-rate 1000 --consume-rate 1000 --duration 60
+```
+
+See [doc/PERFORMANCE.md](doc/PERFORMANCE.md) for methodology, metrics, and the batch optimization details, and [loadtest/README.md](loadtest/README.md) for all options. Results vary by environment and are intentionally not committed to the repository.
 
 ## Health dashboard
 

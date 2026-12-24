@@ -17,3 +17,6 @@ wheels/
 .coverage
 htmlcov/
 .DS_Store
+
+# Generated load test summaries
+loadtest/results/

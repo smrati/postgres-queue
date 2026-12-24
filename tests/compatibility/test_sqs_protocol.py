@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -250,6 +251,186 @@ def test_batch_operations_and_partial_failures(sqs) -> None:
     _assert_error(
         lambda: sqs.delete_message_batch(QueueUrl=queue_url, Entries=[]),
         "EmptyBatchRequest",
+    )
+
+
+def test_batch_send_mixed_entries_delays_attributes_and_oversized(sqs) -> None:
+    queue_url = sqs.create_queue(
+        QueueName="batch-mixed", Attributes={"MaximumMessageSize": "1024"}
+    )["QueueUrl"]
+    body_ok = "a" * 500
+    send_result = sqs.send_message_batch(
+        QueueUrl=queue_url,
+        Entries=[
+            {
+                "Id": "ok-one",
+                "MessageBody": body_ok,
+                "MessageAttributes": {"kind": {"DataType": "String", "StringValue": "x"}},
+            },
+            {"Id": "too-big", "MessageBody": "b" * 2000},
+            {"Id": "later", "MessageBody": "delayed-by-one", "DelaySeconds": 1},
+            {"Id": "empty", "MessageBody": ""},
+            {"Id": "ok-two", "MessageBody": "second"},
+        ],
+    )
+    assert [entry["Id"] for entry in send_result["Successful"]] == ["ok-one", "later", "ok-two"]
+    assert [entry["Id"] for entry in send_result["Failed"]] == ["too-big", "empty"]
+    assert send_result["Failed"][0]["Code"] == "InvalidParameterValue"
+    assert send_result["Failed"][0]["SenderFault"] is True
+    assert send_result["Failed"][1]["Code"] == "InvalidParameterValue"
+    assert (
+        send_result["Successful"][0]["MD5OfMessageBody"]
+        == hashlib.md5(body_ok.encode(), usedforsecurity=False).hexdigest()
+    )
+    assert len(send_result["Successful"][0]["MD5OfMessageAttributes"]) == 32
+    assert "MD5OfMessageAttributes" not in send_result["Successful"][1]
+
+    immediate = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10)["Messages"]
+    assert {message["Body"] for message in immediate} == {body_ok, "second"}
+    assert "Messages" not in sqs.receive_message(QueueUrl=queue_url)
+
+    time.sleep(1.1)
+    delayed = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10)["Messages"]
+    assert [message["Body"] for message in delayed] == ["delayed-by-one"]
+    assert "Messages" not in sqs.receive_message(QueueUrl=queue_url)
+
+
+def test_batch_send_wakes_long_poll_receiver(sqs, live_service: LiveService) -> None:
+    queue_url = sqs.create_queue(QueueName="batch-wakeup")["QueueUrl"]
+    holder: dict[str, object] = {}
+
+    def receive() -> None:
+        client = boto3.client(
+            "sqs",
+            endpoint_url=live_service.endpoint_url,
+            region_name="local",
+            aws_access_key_id=ACCESS_KEY,
+            aws_secret_access_key=SECRET_KEY,
+            config=Config(retries={"max_attempts": 0, "mode": "standard"}),
+        )
+        try:
+            holder["started"] = time.monotonic()
+            holder["response"] = client.receive_message(
+                QueueUrl=queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=3
+            )
+            holder["finished"] = time.monotonic()
+        finally:
+            client.close()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(receive)
+        time.sleep(0.25)
+        sent_at = time.monotonic()
+        sqs.send_message_batch(
+            QueueUrl=queue_url,
+            Entries=[{"Id": "a", "MessageBody": "first"}, {"Id": "b", "MessageBody": "second"}],
+        )
+        future.result(timeout=5)
+    response = holder["response"]
+    assert isinstance(response, dict)
+    assert {message["Body"] for message in response["Messages"]} == {"first", "second"}
+    assert float(holder["finished"]) - sent_at < 1.5
+
+
+def test_batch_delete_duplicate_invalid_and_empty_handles(sqs) -> None:
+    queue_url = sqs.create_queue(QueueName="batch-delete")["QueueUrl"]
+    sqs.send_message_batch(
+        QueueUrl=queue_url,
+        Entries=[{"Id": "a", "MessageBody": "one"}, {"Id": "b", "MessageBody": "two"}],
+    )
+    messages = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10)["Messages"]
+    handles = {message["Body"]: message["ReceiptHandle"] for message in messages}
+
+    result = sqs.delete_message_batch(
+        QueueUrl=queue_url,
+        Entries=[
+            {"Id": "first", "ReceiptHandle": handles["one"]},
+            {"Id": "duplicate", "ReceiptHandle": handles["one"]},
+            {"Id": "empty", "ReceiptHandle": ""},
+            {"Id": "missing", "ReceiptHandle": "not-a-real-handle"},
+            {"Id": "second", "ReceiptHandle": handles["two"]},
+        ],
+    )
+    assert [entry["Id"] for entry in result["Successful"]] == ["first", "second"]
+    failures = {entry["Id"]: entry["Code"] for entry in result["Failed"]}
+    assert failures == {
+        "duplicate": "ReceiptHandleIsInvalid",
+        "empty": "InvalidParameterValue",
+        "missing": "ReceiptHandleIsInvalid",
+    }
+    assert "Messages" not in sqs.receive_message(QueueUrl=queue_url)
+
+
+def test_batch_change_visibility_partial_failures_and_handle_fencing(sqs) -> None:
+    queue_url = sqs.create_queue(
+        QueueName="batch-visibility", Attributes={"VisibilityTimeout": "30"}
+    )["QueueUrl"]
+    sqs.send_message_batch(
+        QueueUrl=queue_url,
+        Entries=[{"Id": "a", "MessageBody": "one"}, {"Id": "b", "MessageBody": "two"}],
+    )
+    messages = sqs.receive_message(QueueUrl=queue_url, MaxNumberOfMessages=10)["Messages"]
+    handles = {message["Body"]: message["ReceiptHandle"] for message in messages}
+
+    result = sqs.change_message_visibility_batch(
+        QueueUrl=queue_url,
+        Entries=[
+            {"Id": "visible", "ReceiptHandle": handles["one"], "VisibilityTimeout": 0},
+            {"Id": "bad-handle", "ReceiptHandle": "bogus", "VisibilityTimeout": 0},
+            {"Id": "bad-timeout", "ReceiptHandle": handles["two"], "VisibilityTimeout": 43_201},
+            {"Id": "negative", "ReceiptHandle": handles["two"], "VisibilityTimeout": -1},
+        ],
+    )
+    assert [entry["Id"] for entry in result["Successful"]] == ["visible"]
+    failures = {entry["Id"]: entry["Code"] for entry in result["Failed"]}
+    assert failures == {
+        "bad-handle": "ReceiptHandleIsInvalid",
+        "bad-timeout": "InvalidParameterValue",
+        "negative": "InvalidParameterValue",
+    }
+
+    redelivered = sqs.receive_message(QueueUrl=queue_url)["Messages"][0]
+    assert redelivered["Body"] == "one"
+    assert redelivered["ReceiptHandle"] != handles["one"]
+    fenced = sqs.change_message_visibility_batch(
+        QueueUrl=queue_url,
+        Entries=[
+            {"Id": "old", "ReceiptHandle": handles["one"], "VisibilityTimeout": 0},
+            {
+                "Id": "current",
+                "ReceiptHandle": redelivered["ReceiptHandle"],
+                "VisibilityTimeout": 30,
+            },
+        ],
+    )
+    assert [entry["Id"] for entry in fenced["Successful"]] == ["current"]
+    assert fenced["Failed"][0]["Id"] == "old"
+    assert fenced["Failed"][0]["Code"] == "ReceiptHandleIsInvalid"
+    assert "Messages" not in sqs.receive_message(QueueUrl=queue_url)
+
+
+def test_batch_missing_queue_fails_whole_request_before_entry_validation(
+    sqs, live_service: LiveService
+) -> None:
+    missing_url = live_service.settings.queue_url("does-not-exist")
+    _assert_error(
+        lambda: sqs.send_message_batch(
+            QueueUrl=missing_url, Entries=[{"Id": "bad", "MessageBody": ""}]
+        ),
+        "QueueDoesNotExist",
+    )
+    _assert_error(
+        lambda: sqs.delete_message_batch(
+            QueueUrl=missing_url, Entries=[{"Id": "bad", "ReceiptHandle": ""}]
+        ),
+        "QueueDoesNotExist",
+    )
+    _assert_error(
+        lambda: sqs.change_message_visibility_batch(
+            QueueUrl=missing_url,
+            Entries=[{"Id": "bad", "ReceiptHandle": "", "VisibilityTimeout": 43_201}],
+        ),
+        "QueueDoesNotExist",
     )
 
 

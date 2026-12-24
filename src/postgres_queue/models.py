@@ -5,6 +5,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
+from postgres_queue.errors import SqsError
+
 DEFAULT_VISIBILITY_TIMEOUT = 30
 DEFAULT_DELAY_SECONDS = 0
 DEFAULT_RETENTION_SECONDS = 345_600
@@ -83,6 +85,12 @@ class SentMessage:
     id: UUID
     md5_of_body: str
     md5_of_attributes: str | None
+
+
+@dataclass(frozen=True)
+class BatchSendOutcome:
+    sent: SentMessage | None = None
+    error: SqsError | None = None
 
 
 @dataclass(frozen=True)
