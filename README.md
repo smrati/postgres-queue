@@ -4,6 +4,8 @@ A generic, durable, pull-based message queue backed by PostgreSQL, with an SQS-c
 
 The service knows about queues, messages, and receipt handles. It has no built-in event types, consumers, handlers, or domain concepts. See [ARCHITECTURE.md](doc/ARCHITECTURE.md) for the frozen architecture and guarantees.
 
+For a guided deep dive into the design, PostgreSQL features, SQL, internals, and interview-style explanations, start with [doc/learning/README.md](doc/learning/README.md).
+
 ## What it provides
 
 - Standard SQS queues only: at-least-once delivery, no ordering guarantee, no send deduplication.
